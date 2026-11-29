@@ -1730,7 +1730,7 @@ export default function ExamAttemptPage() {
                     </p>
                   </div>
                   <div className="flex items-start gap-3">
-                    <div className="w-5 h-5 rounded-full bg-red-500/15 border border-red-500/25 flex items-center justify-center shrink-0 text-red-650 dark:text-red-400 mt-0.5">
+                    <div className="w-5 h-5 rounded-full bg-red-500/15 border border-red-500/25 flex items-center justify-center shrink-0 text-red-600 dark:text-red-400 mt-0.5">
                       <XCircle className="w-3 h-3" />
                     </div>
                     <p className="leading-relaxed">
@@ -1874,7 +1874,7 @@ export default function ExamAttemptPage() {
                   console.error(e)
                 }
               }}
-              className="w-full py-2.5 rounded-full bg-red-650 hover:bg-red-600 text-white font-semibold transition-all text-sm cursor-pointer shadow-lg"
+              className="w-full py-2.5 rounded-full bg-red-600 hover:bg-red-700 text-white font-semibold transition-all text-sm cursor-pointer shadow-lg"
             >
               Re-enter Fullscreen
             </button>
@@ -1939,7 +1939,7 @@ export default function ExamAttemptPage() {
         {timeLeft !== -1 && (
           <div className="flex items-center gap-3 bg-surface-soft border border-hairline px-4 py-2 rounded-full">
             <Clock className={`w-4 h-4 ${timeLeft < 120 ? 'text-red-500 animate-pulse' : 'text-primary'}`} />
-            <span className={`font-mono text-sm font-bold ${timeLeft < 120 ? 'text-red-655' : 'text-ink'}`}>
+            <span className={`font-mono text-sm font-bold ${timeLeft < 120 ? 'text-red-600 dark:text-red-400' : 'text-ink'}`}>
               {formatTimer(timeLeft)}
             </span>
           </div>
@@ -1956,7 +1956,7 @@ export default function ExamAttemptPage() {
           </button>
 
           {/* Warning count badge */}
-          <div className="px-3.5 py-1.5 rounded-full bg-red-500/10 border border-red-500/20 text-red-650 dark:text-red-400 text-xs font-mono font-bold flex items-center gap-1.5 shadow-[0_2px_8px_rgba(239,68,68,0.06)]">
+          <div className="px-3.5 py-1.5 rounded-full bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs font-mono font-bold flex items-center gap-1.5 shadow-[0_2px_8px_rgba(239,68,68,0.06)]">
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Warnings: {warnings}/3</span>
           </div>
@@ -1966,7 +1966,7 @@ export default function ExamAttemptPage() {
             <button
               type="button"
               onClick={handleStopCode}
-              className="px-4 py-2.5 rounded-full bg-red-650 hover:bg-red-600 text-white text-xs font-bold cursor-pointer transition-all duration-200 flex items-center gap-1.5 animate-pulse hover:scale-[1.02] active:scale-[0.98]"
+              className="px-4 py-2.5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer transition-all duration-200 flex items-center gap-1.5 animate-pulse hover:scale-[1.02] active:scale-[0.98]"
             >
               <XCircle className="w-3.5 h-3.5" />
               Stop
@@ -1987,7 +1987,7 @@ export default function ExamAttemptPage() {
           <button
             onClick={handleRequestSubmit}
             disabled={isSubmitting}
-            className="px-5 py-2.5 rounded-full bg-red-650 hover:bg-red-600 active:scale-[0.98] text-white text-xs font-bold cursor-pointer transition-all duration-200 shadow-[0_4px_16px_rgba(0,0,0,0.06)] hover:scale-[1.02] active:scale-[0.98]"
+            className="px-5 py-2.5 rounded-full bg-red-600 hover:bg-red-700 active:scale-[0.98] text-white text-xs font-bold cursor-pointer transition-all duration-200 shadow-[0_4px_16px_rgba(0,0,0,0.06)] hover:scale-[1.02] active:scale-[0.98]"
           >
             Submit Exam
           </button>
