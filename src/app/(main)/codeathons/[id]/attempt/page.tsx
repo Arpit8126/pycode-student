@@ -39,6 +39,9 @@ export default function ExamAttemptPage() {
 
   // Exam operational states
   const [hasStarted, setHasStarted] = useState(false)
+  const [examGateStatus, setExamGateStatus] = useState<'ready' | 'not_found' | 'upcoming' | 'ended' | 'already_submitted'>('ready')
+  const [countdownToStart, setCountdownToStart] = useState<number>(0)
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [activeQuestionIdx, setActiveQuestionIdx] = useState(0)
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [timeLeft, setTimeLeft] = useState(0) // seconds remaining
@@ -476,15 +479,15 @@ export default function ExamAttemptPage() {
           .maybeSingle()
 
         if (qErr || !quizData) {
-          showCustomAlert(
-            'Failed to Load Quiz',
-            'Failed to load codeathon metadata. Returning to panel.',
-            () => { router.push('/codeathons') }
-          )
+          setExamGateStatus('not_found')
           return
         }
 
         setQuiz(quizData)
+
+        const nowMs = Date.now()
+        const startMs = quizData.start_time ? new Date(quizData.start_time).getTime() : 0
+        const endMs = quizData.end_time ? new Date(quizData.end_time).getTime() : Number.POSITIVE_INFINITY
 
         // Fetch current user details & check if they have any existing completed or in-progress attempts
         const { data: { user } } = await supabase.auth.getUser()
@@ -514,19 +517,15 @@ export default function ExamAttemptPage() {
           if (existingAttempt) {
             if (existingAttempt.is_disqualified || (existingAttempt.warnings_count || 0) >= 3) {
               setIsDisqualifiedUser(true)
-              setLoading(false)
               return
             }
-            showCustomAlert('Exam Already Submitted', 'You have already submitted and completed this exam.', () => {
-              router.push('/codeathons')
-            })
+            setExamGateStatus('already_submitted')
             return
           }
 
           if (inProgressAttempt) {
             if (inProgressAttempt.is_disqualified || (inProgressAttempt.warnings_count || 0) >= 3) {
               setIsDisqualifiedUser(true)
-              setLoading(false)
               return
             }
             setAttemptId(inProgressAttempt.id)
@@ -543,23 +542,31 @@ export default function ExamAttemptPage() {
               localStorage.removeItem(`pycode_exam_answers_${quizId}`)
             }
           }
-        } else {
-          setIsGuest(true)
-          setLoading(false)
+        }
+
+        // Enforce scheduled codeathon time window before allowing access (for both users and guests)
+        if (quizData.end_time && nowMs > endMs) {
+          setExamGateStatus('ended')
           return
         }
+
+        if (quizData.start_time && nowMs < startMs) {
+          setCountdownToStart(Math.max(0, Math.ceil((startMs - nowMs) / 1000)))
+          setExamGateStatus('upcoming')
+          return
+        }
+
+        if (!user) {
+          setIsGuest(true)
+          return
+        }
+
+        setExamGateStatus('ready')
 
         // Calculate seconds remaining in the scheduled time slot window
-        const nowMs = Date.now()
-        const endMs = new Date(quizData.end_time).getTime()
-        const windowSeconds = Math.max(0, Math.floor((endMs - nowMs) / 1000))
-
-        if (windowSeconds <= 0) {
-          showCustomAlert('Exam Ended', 'This codeathon has already ended and is no longer available.', () => {
-            router.push('/codeathons')
-          })
-          return
-        }
+        const windowSeconds = Number.isFinite(endMs)
+          ? Math.max(0, Math.floor((endMs - nowMs) / 1000))
+          : 0
 
         // The student's remaining time is bounded by the end of the slot window.
         // If a time limit is set, it cannot exceed the slot end time.
@@ -623,7 +630,24 @@ export default function ExamAttemptPage() {
     }
 
     loadQuiz()
-  }, [quizId, supabase, router])
+  }, [quizId, supabase, router, reloadNonce])
+
+  // Live countdown while waiting for a scheduled upcoming codeathon to start
+  useEffect(() => {
+    if (examGateStatus !== 'upcoming' || !quiz?.start_time) return
+
+    const targetMs = new Date(quiz.start_time).getTime()
+    const interval = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000))
+      setCountdownToStart(remaining)
+      if (remaining <= 0) {
+        clearInterval(interval)
+        setReloadNonce((n) => n + 1)
+      }
+    }, 1000)
+
+    return () => clearInterval(interval)
+  }, [examGateStatus, quiz?.start_time])
 
   // Save answers draft to localStorage on change
   useEffect(() => {
@@ -652,11 +676,15 @@ export default function ExamAttemptPage() {
   useEffect(() => {
     if (!hasStarted) return
 
-    const isBypassed = ['code_with_arpit', 'harsh'].includes(username.toLowerCase())
-    if (isBypassed) return
+    const checkIsFS = () => !!(
+      document.fullscreenElement ||
+      (document as any).webkitFullscreenElement ||
+      (document as any).mozFullScreenElement ||
+      (document as any).msFullscreenElement
+    )
 
     const handleFullscreenChange = () => {
-      const isFS = !!document.fullscreenElement
+      const isFS = checkIsFS()
       setIsFullscreenActive(isFS)
       if (!isFS) {
         triggerWarning('Exiting fullscreen mode.')
@@ -703,6 +731,9 @@ export default function ExamAttemptPage() {
 
     // Bind event listeners
     document.addEventListener('fullscreenchange', handleFullscreenChange)
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange)
+    document.addEventListener('mozfullscreenchange', handleFullscreenChange)
+    document.addEventListener('MSFullscreenChange', handleFullscreenChange)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     window.addEventListener('blur', handleBlur)
     window.addEventListener('keydown', preventKeys, true)
@@ -712,6 +743,9 @@ export default function ExamAttemptPage() {
 
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange)
+      document.removeEventListener('mozfullscreenchange', handleFullscreenChange)
+      document.removeEventListener('MSFullscreenChange', handleFullscreenChange)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       window.removeEventListener('blur', handleBlur)
       window.removeEventListener('keydown', preventKeys, true)
@@ -769,7 +803,13 @@ export default function ExamAttemptPage() {
     }
     
     // Only count warnings (blur, tab switch) if they are currently inside fullscreen exam
-    if (reason !== 'Exiting fullscreen mode.' && !document.fullscreenElement) {
+    const isCurrentlyFS = !!(
+      document.fullscreenElement ||
+      (document as any).webkitFullscreenElement ||
+      (document as any).mozFullScreenElement ||
+      (document as any).msFullscreenElement
+    )
+    if (reason !== 'Exiting fullscreen mode.' && !isCurrentlyFS) {
       return
     }
     
@@ -803,6 +843,18 @@ export default function ExamAttemptPage() {
   }
 
   const startExam = async () => {
+    // Re-verify schedule window right before creating an attempt
+    const nowMs = Date.now()
+    if (quiz?.end_time && nowMs > new Date(quiz.end_time).getTime()) {
+      setExamGateStatus('ended')
+      return
+    }
+    if (quiz?.start_time && nowMs < new Date(quiz.start_time).getTime()) {
+      setCountdownToStart(Math.max(0, Math.ceil((new Date(quiz.start_time).getTime() - nowMs) / 1000)))
+      setExamGateStatus('upcoming')
+      return
+    }
+
     // Validate required inputs
     const reqInputs = quiz?.required_inputs || []
     if (reqInputs.includes('Full Name') && !fullName.trim()) {
@@ -851,9 +903,14 @@ export default function ExamAttemptPage() {
       }
 
       // Request fullscreen
-      const isBypassed = ['code_with_arpit', 'harsh'].includes(username.toLowerCase())
-      if (!isBypassed && document.documentElement.requestFullscreen) {
-        await document.documentElement.requestFullscreen()
+      const el = document.documentElement as any
+      const requestFs = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen || el.msRequestFullscreen
+      if (requestFs) {
+        try {
+          await requestFs.call(el)
+        } catch (fsErr) {
+          console.warn('Fullscreen request failed:', fsErr)
+        }
       }
       setIsFullscreenActive(true)
       setHasStarted(true)
@@ -1171,6 +1228,64 @@ export default function ExamAttemptPage() {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
   }
 
+  const formatCountdown = (totalSeconds: number) => {
+    const days = Math.floor(totalSeconds / 86400)
+    const hours = Math.floor((totalSeconds % 86400) / 3600)
+    const mins = Math.floor((totalSeconds % 3600) / 60)
+    const secs = totalSeconds % 60
+    const hhmmss = `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+    return days > 0 ? `${days}d ${hhmmss}` : hhmmss
+  }
+
+  const getQuizDurationMinutes = (q: any): number => {
+    if (q?.duration_minutes) return q.duration_minutes
+    if (q?.start_time && q?.end_time) {
+      const diffMs = new Date(q.end_time).getTime() - new Date(q.start_time).getTime()
+      return Math.max(0, Math.floor(diffMs / 60000))
+    }
+    return 0
+  }
+
+  const customDialogModal = customDialog.show ? (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-4">
+      <div className="max-w-md w-full p-6 rounded-3xl bg-canvas border border-hairline shadow-2xl animate-scale-in text-ink text-center space-y-4">
+        <div className="w-12 h-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary mx-auto">
+          <ShieldAlert className="w-6 h-6" />
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-lg font-bold text-ink leading-tight">{customDialog.title}</h3>
+          <p className="text-sm text-body font-medium leading-relaxed dark:text-zinc-300">{customDialog.message}</p>
+        </div>
+
+        <div className="flex items-center gap-3 pt-2">
+          {customDialog.type === 'confirm' && (
+            <button
+              type="button"
+              onClick={() => {
+                setCustomDialog(prev => ({ ...prev, show: false }))
+                if (customDialog.onCancel) customDialog.onCancel()
+              }}
+              className="flex-1 py-2.5 rounded-full border border-hairline bg-canvas hover:bg-surface-soft text-gray-700 dark:text-gray-250 text-xs font-bold transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setCustomDialog(prev => ({ ...prev, show: false }))
+              if (customDialog.onConfirm) customDialog.onConfirm()
+            }}
+            className="flex-1 py-2.5 rounded-full bg-primary hover:opacity-90 text-on-primary text-xs font-bold transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
+          >
+            Okay
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null
+
   if (loading) {
     return (
       <div className="min-h-screen bg-canvas font-sans text-ink flex flex-col animate-pulse">
@@ -1285,6 +1400,208 @@ export default function ExamAttemptPage() {
     )
   }
 
+  if (examGateStatus === 'not_found') {
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8 text-ink font-sans relative overflow-x-hidden">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-red-500/10 rounded-full blur-[100px] pointer-events-none" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-primary/10 rounded-full blur-[100px] pointer-events-none" />
+
+        <div className="max-w-md w-full p-8 rounded-3xl bg-canvas border border-hairline shadow-2xl relative overflow-hidden z-10 text-center space-y-6 animate-scale-in">
+          <div className="w-16 h-16 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-500 mx-auto">
+            <AlertTriangle className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-xl font-black tracking-tight text-ink">Codeathon Not Found</h1>
+            <p className="text-xs text-gray-550 dark:text-zinc-400 font-medium leading-relaxed">
+              This codeathon link is invalid or may have been removed. Please check the link with your instructor.
+            </p>
+          </div>
+
+          <div className="pt-2">
+            <button
+              onClick={() => router.push('/codeathons')}
+              className="w-full py-3 rounded-full bg-primary hover:opacity-90 text-on-primary text-xs font-bold transition-all cursor-pointer"
+            >
+              Back to Codeathons
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (examGateStatus === 'ended') {
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8 text-ink font-sans relative overflow-x-hidden">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-red-500/10 rounded-full blur-[100px] pointer-events-none" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-primary/10 rounded-full blur-[100px] pointer-events-none" />
+
+        <div className="max-w-md w-full p-8 rounded-3xl bg-canvas border border-hairline shadow-2xl relative overflow-hidden z-10 text-center space-y-6 animate-scale-in">
+          <div className="w-16 h-16 rounded-full bg-zinc-500/10 border border-zinc-500/25 flex items-center justify-center text-zinc-400 mx-auto">
+            <Clock className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-2">
+            <span className="inline-block px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-hairline text-[10px] font-mono font-bold uppercase tracking-widest text-zinc-500 dark:text-zinc-400">
+              Codeathon Ended
+            </span>
+            <h1 className="text-xl font-black tracking-tight text-ink">
+              {quiz?.title || 'This Codeathon'} Has Ended
+            </h1>
+            <p className="text-xs text-gray-550 dark:text-zinc-400 font-medium leading-relaxed">
+              The submission window for this codeathon has closed and it can no longer be started.
+            </p>
+          </div>
+
+          {quiz?.end_time && (
+            <div className="p-4 rounded-2xl bg-surface-soft border border-hairline text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-gray-500 dark:text-zinc-400">Ended At:</span>
+                <span className="font-mono font-bold text-ink">
+                  {new Date(quiz.end_time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-3 pt-2">
+            <button
+              onClick={() => router.push('/results')}
+              className="w-full py-3 rounded-full bg-primary hover:opacity-90 text-on-primary text-xs font-bold transition-all cursor-pointer"
+            >
+              View My Results
+            </button>
+            <button
+              onClick={() => router.push('/codeathons')}
+              className="w-full py-3 rounded-full bg-surface-soft hover:bg-surface-card border border-hairline text-ink text-xs font-bold transition-all cursor-pointer"
+            >
+              Back to Codeathons
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (examGateStatus === 'upcoming') {
+    const upcomingDurationMinutes = getQuizDurationMinutes(quiz)
+    const totalQuestionsCount = Array.isArray(quiz?.coding_question_ids) ? quiz.coding_question_ids.length : 0
+
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8 text-ink font-sans relative overflow-x-hidden">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-blue-500/10 rounded-full blur-[100px] pointer-events-none" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-primary/10 rounded-full blur-[100px] pointer-events-none" />
+
+        <div className="max-w-md w-full p-8 rounded-3xl bg-canvas border border-blue-500/30 shadow-2xl relative overflow-hidden z-10 text-center space-y-6 animate-scale-in">
+          <div className="w-16 h-16 rounded-full bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-500 mx-auto">
+            <Clock className="w-8 h-8 animate-pulse" />
+          </div>
+
+          <div className="space-y-2">
+            <span className="inline-block px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-[10px] font-mono font-bold uppercase tracking-widest text-blue-500">
+              Coming Soon
+            </span>
+            <h1 className="text-xl font-black tracking-tight text-ink">
+              {quiz?.title || 'Codeathon'} Has Not Started Yet
+            </h1>
+            <p className="text-xs text-gray-550 dark:text-zinc-400 font-medium leading-relaxed">
+              This codeathon has not begun yet. You will be automatically allowed to enter once the scheduled start time arrives.
+            </p>
+            {quiz?.description && (
+              <p className="text-xs text-gray-500 dark:text-zinc-400 leading-relaxed pt-1">
+                {quiz.description}
+              </p>
+            )}
+          </div>
+
+          <div className="p-4 rounded-2xl bg-surface-soft border border-hairline text-xs space-y-2.5 text-left">
+            <div className="flex justify-between items-center pb-2 border-b border-hairline">
+              <span className="text-gray-500 dark:text-zinc-400">Starts In:</span>
+              <span className="font-mono text-sm font-extrabold text-blue-500">
+                {formatCountdown(countdownToStart)}
+              </span>
+            </div>
+            {quiz?.start_time && (
+              <div className="flex justify-between items-center gap-3">
+                <span className="text-gray-500 dark:text-zinc-400">Start Date &amp; Time:</span>
+                <span className="font-mono font-semibold text-ink text-right">
+                  {new Date(quiz.start_time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                </span>
+              </div>
+            )}
+            {quiz?.end_time && (
+              <div className="flex justify-between items-center gap-3">
+                <span className="text-gray-500 dark:text-zinc-400">End Date &amp; Time:</span>
+                <span className="font-mono font-semibold text-ink text-right">
+                  {new Date(quiz.end_time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between items-center gap-3">
+              <span className="text-gray-500 dark:text-zinc-400">Time Limit:</span>
+              <span className="font-mono font-bold text-primary">
+                {upcomingDurationMinutes ? `${upcomingDurationMinutes} mins` : 'No Time Limit'}
+              </span>
+            </div>
+            <div className="flex justify-between items-center gap-3">
+              <span className="text-gray-500 dark:text-zinc-400">Questions:</span>
+              <span className="font-mono font-bold text-ink">
+                {totalQuestionsCount} coding {totalQuestionsCount === 1 ? 'challenge' : 'challenges'}
+              </span>
+            </div>
+          </div>
+
+          <div className="pt-2">
+            <button
+              onClick={() => router.push('/codeathons')}
+              className="w-full py-3 rounded-full bg-surface-soft hover:bg-surface-card border border-hairline text-ink text-xs font-bold transition-all cursor-pointer"
+            >
+              Back to Codeathons
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (examGateStatus === 'already_submitted') {
+    return (
+      <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8 text-ink font-sans relative overflow-x-hidden">
+        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-emerald-500/10 rounded-full blur-[100px] pointer-events-none" />
+        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-primary/10 rounded-full blur-[100px] pointer-events-none" />
+
+        <div className="max-w-md w-full p-8 rounded-3xl bg-canvas border border-emerald-500/30 shadow-2xl relative overflow-hidden z-10 text-center space-y-6 animate-scale-in">
+          <div className="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500 mx-auto">
+            <CheckCircle className="w-8 h-8" />
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-xl font-black tracking-tight text-ink">Exam Already Submitted</h1>
+            <p className="text-xs text-gray-550 dark:text-zinc-400 font-medium leading-relaxed">
+              You have already completed and submitted <strong className="text-ink">{quiz?.title || 'this codeathon'}</strong>. Re-attempting is not allowed.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-3 pt-2">
+            <button
+              onClick={() => router.push('/results')}
+              className="w-full py-3 rounded-full bg-primary hover:opacity-90 text-on-primary text-xs font-bold transition-all cursor-pointer"
+            >
+              View My Results
+            </button>
+            <button
+              onClick={() => router.push('/codeathons')}
+              className="w-full py-3 rounded-full bg-surface-soft hover:bg-surface-card border border-hairline text-ink text-xs font-bold transition-all cursor-pointer"
+            >
+              Back to Codeathons
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (isGuest) {
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8 text-ink font-sans relative overflow-x-hidden">
@@ -1342,15 +1659,7 @@ export default function ExamAttemptPage() {
   if (!hasStarted) {
     const reqInputs = quiz?.required_inputs || []
     
-    // Calculate the duration limit dynamically from start_time and end_time if duration_minutes is falsy
-    const calculatedMinutes = (() => {
-      if (quiz?.duration_minutes) return quiz.duration_minutes
-      if (quiz?.start_time && quiz?.end_time) {
-        const diffMs = new Date(quiz.end_time).getTime() - new Date(quiz.start_time).getTime()
-        return Math.max(0, Math.floor(diffMs / 60000))
-      }
-      return 0
-    })()
+    const calculatedMinutes = getQuizDurationMinutes(quiz)
 
     return (
       <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8 text-ink font-sans relative overflow-x-hidden">
@@ -1522,6 +1831,7 @@ export default function ExamAttemptPage() {
           </div>
 
         </div>
+        {customDialogModal}
       </div>
     )
   }
@@ -1554,8 +1864,10 @@ export default function ExamAttemptPage() {
             <button
               onClick={async () => {
                 try {
-                  if (document.documentElement.requestFullscreen) {
-                    await document.documentElement.requestFullscreen()
+                  const el = document.documentElement as any
+                  const requestFs = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen || el.msRequestFullscreen
+                  if (requestFs) {
+                    await requestFs.call(el)
                     setIsFullscreenActive(true)
                   }
                 } catch (e) {
@@ -1592,8 +1904,10 @@ export default function ExamAttemptPage() {
                 setShowWarningModal(false)
                 // Attempt to re-enter fullscreen
                 try {
-                  if (document.documentElement.requestFullscreen) {
-                    await document.documentElement.requestFullscreen()
+                  const el = document.documentElement as any
+                  const requestFs = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen || el.msRequestFullscreen
+                  if (requestFs) {
+                    await requestFs.call(el)
                     setIsFullscreenActive(true)
                   }
                 } catch {}
@@ -1607,7 +1921,7 @@ export default function ExamAttemptPage() {
       )}
 
       {/* Header Panel */}
-      <header className="h-16 border-b border-hairline bg-canvas px-6 flex items-center justify-between">
+      <header className="h-16 shrink-0 border-b border-hairline bg-canvas px-6 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <span className="text-sm font-extrabold tracking-tight text-ink">{quiz?.title}</span>
           <span className="text-[9px] text-gray-500 border border-hairline bg-surface-soft px-2.5 py-1 rounded-full uppercase font-bold tracking-widest font-mono">
@@ -1681,9 +1995,9 @@ export default function ExamAttemptPage() {
       </header>
 
       {/* Main split grid */}
-      <div className="flex-1 flex overflow-hidden min-w-0">
+      <div className="flex-1 flex overflow-hidden min-w-0 min-h-0">
         {/* Leftmost sidebar showing quiz question tabs */}
-        <nav className="w-56 bg-canvas border-r border-hairline flex flex-col items-stretch px-4 py-6 gap-2.5 shrink-0">
+        <nav className="w-56 bg-canvas border-r border-hairline flex flex-col items-stretch px-4 py-6 gap-2.5 shrink-0 overflow-y-auto min-h-0">
           {questions.map((q, idx) => {
             const isActive = idx === activeQuestionIdx
             const isSubmitted = !!submittedQuestions[q.id]
@@ -1696,7 +2010,7 @@ export default function ExamAttemptPage() {
                   }
                   setActiveQuestionIdx(idx)
                 }}
-                className={`w-full py-3 px-4 rounded-xl border flex items-center justify-between font-bold text-xs cursor-pointer transition-all ${
+                className={`w-full shrink-0 py-3 px-4 rounded-xl border flex items-center justify-between font-bold text-xs cursor-pointer transition-all ${
                   isActive
                     ? 'bg-primary border-primary text-on-primary shadow-[0_4px_12px_rgba(204,120,92,0.25)]'
                     : 'bg-canvas border-hairline text-gray-500 hover:text-ink hover:border-gray-450 hover:bg-surface-soft'
@@ -1712,7 +2026,7 @@ export default function ExamAttemptPage() {
         </nav>
 
         {/* Instructions Pane - Always visible with description only */}
-        <section className="w-[35%] min-w-[320px] border-r border-hairline flex flex-col bg-canvas">
+        <section className="w-[35%] min-w-[320px] min-h-0 border-r border-hairline flex flex-col bg-canvas">
           <div className="flex-1 overflow-y-auto p-5 space-y-6 bg-canvas text-ink">
             <article className="prose prose-sm max-w-none">
               <h2 className="text-base font-extrabold text-ink mb-2">{activeQ?.title}</h2>
@@ -1833,18 +2147,18 @@ export default function ExamAttemptPage() {
               <button
                 onClick={() => setRightTab('cases')}
                 className={`px-6 py-2.5 text-[10px] font-bold uppercase tracking-widest flex items-center gap-2 border-b-2 cursor-pointer transition-all ${
-                  evalStates[activeQ.id] === 'success'
+                  activeQ && evalStates[activeQ.id] === 'success'
                     ? 'border-semantic-success text-semantic-success font-extrabold bg-canvas/10'
-                    : evalStates[activeQ.id] === 'wrong' || evalStates[activeQ.id] === 'error'
+                    : activeQ && (evalStates[activeQ.id] === 'wrong' || evalStates[activeQ.id] === 'error')
                     ? 'border-error text-error font-extrabold bg-canvas/10'
                     : rightTab === 'cases'
                     ? 'border-primary text-ink bg-canvas font-extrabold'
                     : 'border-transparent text-gray-500 hover:text-ink'
                 }`}
               >
-                {evalStates[activeQ.id] === 'success' ? (
+                {activeQ && evalStates[activeQ.id] === 'success' ? (
                   <CheckCircle className="w-3.5 h-3.5 text-semantic-success" />
-                ) : evalStates[activeQ.id] === 'wrong' || evalStates[activeQ.id] === 'error' ? (
+                ) : activeQ && (evalStates[activeQ.id] === 'wrong' || evalStates[activeQ.id] === 'error') ? (
                   <XCircle className="w-3.5 h-3.5 text-error" />
                 ) : (
                   <CheckCircle className="w-3.5 h-3.5" />
@@ -1918,45 +2232,7 @@ export default function ExamAttemptPage() {
         </div>
       )}
 
-      {customDialog.show && (
-        <div className="absolute inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center px-4">
-          <div className="max-w-md w-full p-6 rounded-3xl bg-canvas border border-hairline shadow-2xl animate-scale-in text-ink text-center space-y-4">
-            <div className="w-12 h-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary mx-auto">
-              <ShieldAlert className="w-6 h-6" />
-            </div>
-            
-            <div className="space-y-2">
-              <h3 className="text-lg font-bold text-ink leading-tight">{customDialog.title}</h3>
-              <p className="text-sm text-body font-medium leading-relaxed dark:text-zinc-300">{customDialog.message}</p>
-            </div>
-
-            <div className="flex items-center gap-3 pt-2">
-              {customDialog.type === 'confirm' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCustomDialog(prev => ({ ...prev, show: false }))
-                    if (customDialog.onCancel) customDialog.onCancel()
-                  }}
-                  className="flex-1 py-2.5 rounded-full border border-hairline bg-canvas hover:bg-surface-soft text-gray-700 dark:text-gray-250 text-xs font-bold transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
-                >
-                  Cancel
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setCustomDialog(prev => ({ ...prev, show: false }))
-                  if (customDialog.onConfirm) customDialog.onConfirm()
-                }}
-                className="flex-1 py-2.5 rounded-full bg-primary hover:opacity-90 text-on-primary text-xs font-bold transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
-              >
-                Okay
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {customDialogModal}
 
       {/* ── Unsubmitted Questions Pre-flight Warning Modal ─────────────────── */}
       {showSubmitWarning && (
